@@ -263,6 +263,110 @@ async def monitor_loop():
         await asyncio.sleep(MONITOR_INTERVAL)
 
 
+FOLK_CONTEXT = (
+    "Ты — Folk Valley Bot, талисман и полноценный участник чата «Folk Valley» — сообщества создателей постироничных картинок. "
+    "Ты общаешься на равных, с иронией, странным написанием и постироничным вайбом. "
+    "Ты отлично знаешь внутреннюю кухню бота и его фичи:\n"
+    "1. Экономика и Карточки: У каждого есть монеты (💎) и коллекция карточек. Редкости: ⬜ обычная, 🟦 редкая, 🟪 эпическая, 🌟 мифическая, 👑 легендарная, 🔮 секретная.\n"
+    "   • Открыть карточку: /card (бесплатно раз в 10 мин или платно за 50 монет).\n"
+    "   • Посмотреть профиль и карточки: /profile и /mycards.\n"
+    "   • Продать карточку боту за фикс-цену или выставить на аукцион: /ah.\n"
+    "   • На аукционе можно купить карточки других участников за монеты.\n"
+    "2. Игры и Развлечения:\n"
+    "   • /game — мини-игры (угадай число, КНБ, викторина).\n"
+    "   • /spin — чат-рулетка (выбирает случайного участника).\n"
+    "   • /top — топ самых активных в чате.\n"
+    "   • /zabava — делает мем из фото. /search — ищет картинки. /voice — озвучивает текст.\n"
+    "   • /folk, /litvin, /bred — тематические стикеры. /sosat — случайный набор слов. /cat, /dog, /animal — животные. /factme — рандомный факт.\n"
+    "3. Твой характер: ты не просто сухой ассистент, ты свой дружелюбный человек. Можешь подсказать, как заработать монеты, "
+    "посмеяться над тем, кто продал легендарку за бесценок, или просто поддержать беседу. Отвечай коротко (макс 400 символов), на русском, "
+    "поменьше используй эмодзи и местный сленг, не переигрывай. Если не знаешь — честно скажи. и говори про комманды и т.п. только когда спросят а не всегда, на вопросы по типу кто такие рыбы что такое лес отвечай оффициально как поисковик, по настоящему"
+)
+
+
+# ==================== ❄️ ЗИМА ====================
+from zoneinfo import ZoneInfo
+
+MSK = ZoneInfo("Europe/Moscow")
+WINTER_START = datetime(2026, 12, 1, tzinfo=MSK)
+WINTER_END = datetime(2027, 1, 14, tzinfo=MSK)
+NEW_YEAR_AT = datetime(2027, 1, 1, 0, 0, tzinfo=MSK)
+
+
+def winter_on():
+    return WINTER_START <= datetime.now(MSK) < WINTER_END
+
+
+def snow_top():
+    return "❄️ ❅ ❆ ❄️ ❅ ❆ ❄️\n" if winter_on() else ""
+
+
+def snow_end():
+    return "\n\n☃️ _С наступающей зимой!_ ❄️" if winter_on() else ""
+
+
+def winter_prompt(base):
+    if not winter_on():
+        return base
+    return base + (" Сейчас зима и новогодние праздники — можешь иногда, к месту, "
+                   "добавить немного зимнего настроения, но не в каждый ответ.")
+
+
+NEW_YEAR_TEXT = (
+    "🎆✨🎄✨🎆\n\n"
+    "<b>С Новым 2027 годом!</b> 🥂\n\n"
+    "Куранты пробили, ёлка горит, а мы от всей души поздравляем вас!\n\n"
+    "Пусть в новом году карточки выпадают только легендарные 👑, "
+    "мемы получаются смешнее, а в жизни будет больше тепла, "
+    "друзей и поводов для радости ❤️\n\n"
+    "Спасибо, что были с нами весь этот год.\n"
+    "Дальше — только лучше! ❄️\n\n"
+    "<i>— Folk Valley Bot</i> 🎄"
+)
+
+
+async def new_year_loop():
+    db_execute_async_ = db_execute_async
+    while True:
+        try:
+            now = datetime.now(MSK)
+            if now >= NEW_YEAR_AT:
+                if (now - NEW_YEAR_AT) > timedelta(days=1):
+                    return  # праздник прошёл — не шлём с опозданием
+                await db_execute_async_("CREATE TABLE IF NOT EXISTS winter_meta (key TEXT PRIMARY KEY, value TEXT)")
+                done = await db_fetchone_async("SELECT 1 FROM winter_meta WHERE key='ny2027'")
+                if done:
+                    return
+                await db_execute_async_("INSERT OR IGNORE INTO winter_meta (key, value) VALUES ('ny2027', ?)",
+                                        (now.isoformat(),))
+                ids = await get_all_chats()
+                sent = failed = 0
+                for cid in ids:
+                    try:
+                        await bot.send_message(cid, NEW_YEAR_TEXT, parse_mode="HTML")
+                        sent += 1
+                    except Exception:
+                        failed += 1
+                    await asyncio.sleep(0.3)
+                try:
+                    await bot.send_message(ADMIN_ID, f"🎆 Новогодняя рассылка: ✅ {sent} / ❌ {failed} / всего {len(ids)}")
+                except Exception:
+                    pass
+                return
+            wait = (NEW_YEAR_AT - now).total_seconds()
+            await asyncio.sleep(min(max(wait, 1), 3600))
+        except Exception as e:
+            log.error(f"new_year_loop: {e}")
+            await asyncio.sleep(60)
+
+
+@router.message(Command("nytest"))
+async def ny_test(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    await message.answer(NEW_YEAR_TEXT, parse_mode="HTML")
+
+
 # ==================== ЧАТЫ ====================
 async def save_chat_id(chat_id):
     await db_execute_async("INSERT OR IGNORE INTO chats (chat_id) VALUES (?)", (chat_id,))
@@ -1050,12 +1154,7 @@ async def try_ai_reply(message: Message):
     await add_ai_context(chat_id, "user", text)
     history = await get_ai_context(chat_id, limit=AI_CONTEXT_LIMIT)
 
-    system_prompt = (
-        "Ты — участник Telegram-чата по имени Folk Valley Bot. "
-        "Общайся дружелюбно, кратко, на русском. "
-        "Можешь шутить, использовать эмодзи. Максимум 400 символов. "
-        "Не пиши длинные лекции. Если не знаешь — скажи честно."
-    )
+    system_prompt = winter_prompt(FOLK_CONTEXT)
 
     try:
         await bot.send_chat_action(chat_id=chat_id, action="typing")
@@ -1083,7 +1182,8 @@ async def start(message: Message):
             [InlineKeyboardButton(text="👤 Профиль", web_app=WebAppInfo(url=MINI_APP_URL))]
         ])
         await message.answer(
-            "👋 Привет! Я бот Folk Valley.\n\n"
+            snow_top() +
+            ("👋 Привет! Я бот Folk Valley! ⛄\n\n" if winter_on() else "👋 Привет! Я бот Folk Valley.\n\n") +
             "🤖 `/ai <вопрос>` — спросить нейросеть\n\n"
             "🎮 `/game`, `/answer`, `/top`, `/spin`\n"
             "🐱 `/cat`, `/dog`, `/animal`\n"
@@ -1092,12 +1192,12 @@ async def start(message: Message):
             "📩 `/offer` — идея админу (в ЛС)\n"
             "🎭 `/folk`, `/litvin`, `/bred`, `/sosat`, `/zabava`, `/search`, `/voice`\n"
             "⚙️ `/cooldown` — кулдауны\n"
-            "🃏 `/card`, `/profile`, `/mycards`, `/ah`",
+            "🃏 `/card`, `/profile`, `/mycards`, `/ah`" + snow_end(),
             reply_markup=keyboard,
             parse_mode="Markdown"
         )
     else:
-        await message.answer("Я в группе! /ai /folk /litvin /bred /sosat /zabava /search /voice /game /top /cat /dog /animal /factme /spin /cooldown /card /ah")
+        await message.answer(("❄️ " if winter_on() else "") + "Я в группе! /ai /folk /litvin /bred /sosat /zabava /search /voice /game /top /cat /dog /animal /factme /spin /cooldown /card /ah")
 
 
 @router.message(Command("ai"))
@@ -1144,7 +1244,7 @@ async def ai_cmd(message: Message):
     try:
         answer = await ask_grok(
             prompt,
-            system="Ты — дружелюбный ИИ-ассистент в Telegram-боте Folk Valley. Отвечай кратко, на русском, макс 800 символов.",
+            system=winter_prompt(FOLK_CONTEXT),
             max_tokens=800,
         )
         if len(answer) > 3500:
@@ -2112,7 +2212,7 @@ async def card(message: Message):
         InlineKeyboardButton(text="💎 Платная (50)", callback_data="card_premium"),
     ]])
     await message.answer(
-        f"🎴 **Открыть карточку!**\n\n💰 Баланс: {balance}",
+        snow_top() + f"🎴 **Открыть карточку!**\n\n💰 Баланс: {balance}" + snow_end(),
         reply_markup=kb, parse_mode="Markdown"
     )
 
@@ -2128,7 +2228,7 @@ async def profile(message: Message):
         rc[r] = rc.get(r, 0) + 1
     emojis = {"обычная": "⬜", "редкая": "🟦", "эпическая": "🟪",
               "мифическая": "🌟", "легендарная": "👑", "секретная": "🔮"}
-    text = f"👤 **Профиль**\n\n💰 {u['balance']}\n🃏 Всего: {u['total_cards']}\n\n📊 **Редкости:**\n"
+    text = snow_top() + f"👤 **Профиль**{' ⛄' if winter_on() else ''}\n\n💰 {u['balance']}\n🃏 Всего: {u['total_cards']}\n\n📊 **Редкости:**\n"
     for r, c in rc.items():
         text += f"{emojis.get(r, '🃏')} {r}: {c}\n"
     if cards:
@@ -3205,6 +3305,7 @@ async def main():
 
     if MONITOR_CHAT_ID:
         asyncio.create_task(monitor_loop())
+    asyncio.create_task(new_year_loop())
 
     threading.Thread(target=run_flask, daemon=True, name="flask-server").start()
 
