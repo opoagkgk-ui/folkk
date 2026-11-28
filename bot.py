@@ -288,7 +288,7 @@ FOLK_CONTEXT = (
 from zoneinfo import ZoneInfo
 
 MSK = ZoneInfo("Europe/Moscow")
-WINTER_START = datetime(2026, 12, 1, tzinfo=MSK)
+WINTER_START = datetime(2026, 11, 28, tzinfo=MSK)
 WINTER_END = datetime(2027, 1, 14, tzinfo=MSK)
 NEW_YEAR_AT = datetime(2027, 1, 1, 0, 0, tzinfo=MSK)
 
