@@ -367,6 +367,60 @@ async def ny_test(message: Message):
     await message.answer(NEW_YEAR_TEXT, parse_mode="HTML")
 
 
+@router.message(Command("debug"))
+async def cmd_debug(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    status = await message.answer("🔎 Собираю список чатов, это может занять минуту…")
+    usage = {}
+    for cid, cnt in await db_fetchall_async("SELECT chat_id, SUM(count) FROM user_stats GROUP BY chat_id"):
+        usage[int(cid)] = usage.get(int(cid), 0) + int(cnt or 0)
+    try:
+        for cid, cnt in await db_fetchall_async(
+                "SELECT chat_id, COUNT(*) FROM ai_context WHERE role = 'user' GROUP BY chat_id"):
+            usage[int(cid)] = usage.get(int(cid), 0) + int(cnt or 0)
+    except Exception:
+        pass
+    all_ids = set(usage) | {int(c) for c in await get_all_chats()}
+
+    sem = asyncio.Semaphore(8)
+
+    async def info(cid):
+        async with sem:
+            try:
+                ch = await bot.get_chat(cid)
+            except Exception as e:
+                return cid, "❌ недоступен (бот удалён / чат удалён)", "—", ""
+            title = ch.title or " ".join(x for x in (ch.first_name, ch.last_name) if x) or "без названия"
+            if ch.username:
+                link = f"https://t.me/{ch.username}"
+            elif getattr(ch, "invite_link", None):
+                link = ch.invite_link
+            else:
+                link = "нет ссылки (закрытый чат, бот не админ)"
+            kind = {"private": "ЛС", "group": "группа", "supergroup": "группа", "channel": "канал"}.get(ch.type, ch.type)
+            return cid, title, link, kind
+
+    rows = await asyncio.gather(*(info(c) for c in all_ids))
+    rows.sort(key=lambda r: usage.get(r[0], 0), reverse=True)
+    total = sum(usage.values())
+    lines = [f"Всего чатов: {len(rows)} · всего использований: {total}",
+             f"Сформировано: {datetime.now().strftime('%d.%m.%Y %H:%M')}", ""]
+    for i, (cid, title, link, kind) in enumerate(rows, 1):
+        lines += [f"{i}. {title}" + (f" [{kind}]" if kind else ""),
+                  f"   ID: {cid}",
+                  f"   Ссылка: {link}",
+                  f"   Использований: ~{usage.get(cid, 0)}", ""]
+    data = "\n".join(lines).encode("utf-8")
+    try:
+        await status.delete()
+    except Exception:
+        pass
+    await message.answer_document(
+        BufferedInputFile(data, filename=f"chats_{datetime.now():%Y%m%d_%H%M}.txt"),
+        caption=f"📊 Чатов: {len(rows)} · использований: ~{total}")
+
+
 # ==================== ЧАТЫ ====================
 async def save_chat_id(chat_id):
     await db_execute_async("INSERT OR IGNORE INTO chats (chat_id) VALUES (?)", (chat_id,))
