@@ -1517,6 +1517,181 @@ async def voice(message: Message):
         await message.answer(f"❌ Ошибка: {e}")
 
 
+# ============================================================
+# 🎵 /music — поиск и скачивание песен с SoundCloud
+# ============================================================
+import re as _re
+import shutil as _shutil
+import tempfile as _tempfile
+import random as _random
+from aiogram.types import FSInputFile
+
+
+def _ensure_ffmpeg():
+    if _shutil.which("ffmpeg"):
+        return
+    try:
+        import imageio_ffmpeg
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        d = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".ffbin")
+        os.makedirs(d, exist_ok=True)
+        link = os.path.join(d, "ffmpeg")
+        if not os.path.exists(link):
+            try:
+                os.symlink(exe, link)
+            except OSError:
+                _shutil.copy(exe, link)
+        os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+    except Exception as e:
+        logging.warning("ffmpeg недоступен: %s", e)
+
+
+_ensure_ffmpeg()
+music_pending = {}
+_music_sem = asyncio.Semaphore(2)
+
+
+def _mus_fmt(sec):
+    sec = int(sec or 0)
+    return f"{sec // 60}:{sec % 60:02d}" if sec else ""
+
+
+def _mus_search(query):
+    import yt_dlp
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "extract_flat": True,
+                           "skip_download": True}) as ydl:
+        info = ydl.extract_info(f"scsearch10:{query}", download=False)
+    out = []
+    for e in info.get("entries") or []:
+        url = e.get("url") or e.get("webpage_url")
+        dur = int(e.get("duration") or 0)
+        if not url or dur > 15 * 60:
+            continue
+        title = e.get("title") or "Без названия"
+        up = e.get("uploader") or ""
+        if up and up.lower() not in title.lower():
+            title = f"{up} — {title}"
+        out.append((url, title, dur))
+    return out[:10]
+
+
+def _mus_download(url, outdir):
+    import yt_dlp
+    has_ff = bool(_shutil.which("ffmpeg"))
+    opts = {"outtmpl": os.path.join(outdir, "%(id)s.%(ext)s"), "format": "bestaudio/best",
+            "quiet": True, "no_warnings": True, "noplaylist": True,
+            "max_filesize": 48 * 1024 * 1024, "retries": 2, "socket_timeout": 30}
+    if has_ff:
+        opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3",
+                                   "preferredquality": "192"}]
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        path = ydl.prepare_filename(info)
+        if has_ff:
+            path = os.path.splitext(path)[0] + ".mp3"
+    return path, (info.get("uploader") or "SoundCloud"), (info.get("title") or "Трек")
+
+
+def _mus_kb(token, n):
+    nums = [InlineKeyboardButton(text=str(i), callback_data=f"mus:{token}:{i - 1}") for i in range(1, n + 1)]
+    rows = [nums[i:i + 5] for i in range(0, len(nums), 5)]
+    rows.append([InlineKeyboardButton(text="✖️ Закрыть", callback_data=f"mus:{token}:x")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _mus_text(query, items):
+    lines = [f"🎵 Результаты по запросу: {query}\n"]
+    for i, (_, t, d) in enumerate(items, 1):
+        lines.append(f"{i}. {t[:70]}" + (f"  ({_mus_fmt(d)})" if d else ""))
+    lines.append("\n☁️ SoundCloud · нажми на номер — песня придёт в чат")
+    return "\n".join(lines)
+
+
+@router.message(Command("music"))
+async def cmd_music(message: Message):
+    await save_chat_id(message.chat.id)
+    await add_activity(message.chat.id, message.from_user.id)
+    query = (message.text or "").split(maxsplit=1)
+    query = query[1].strip()[:120] if len(query) > 1 else ""
+    if not query and message.reply_to_message:
+        query = (message.reply_to_message.text or "").strip()[:120]
+    if not query:
+        await message.answer("🎵 Напиши название: /music Кино Группа крови", parse_mode=None)
+        return
+    wait = await message.answer("🔎 Ищу на SoundCloud…", parse_mode=None)
+    try:
+        items = await asyncio.to_thread(_mus_search, query)
+    except Exception as e:
+        logging.warning("music search: %s", e)
+        items = []
+    if not items:
+        await wait.edit_text("😕 Ничего не нашёл. Попробуй написать по-другому.", parse_mode=None)
+        return
+    now = time.time()
+    for k in [k for k, v in music_pending.items() if now - v["ts"] > 3600]:
+        music_pending.pop(k, None)
+    token = f"{_random.getrandbits(40):010x}"
+    music_pending[token] = {"items": items, "query": query, "ts": now, "busy": False}
+    await wait.edit_text(_mus_text(query, items), reply_markup=_mus_kb(token, len(items)), parse_mode=None)
+
+
+@router.callback_query(F.data.startswith("mus:"))
+async def cb_music(call: CallbackQuery):
+    try:
+        _, token, idx = call.data.split(":")
+    except ValueError:
+        await call.answer()
+        return
+    item = music_pending.get(token)
+    if not item:
+        await call.answer("Список устарел — повтори /music", show_alert=True)
+        return
+    if idx == "x":
+        music_pending.pop(token, None)
+        try:
+            await call.message.delete()
+        except Exception:
+            pass
+        await call.answer()
+        return
+    try:
+        url, title, _d = item["items"][int(idx)]
+    except (ValueError, IndexError):
+        await call.answer()
+        return
+    if item["busy"]:
+        await call.answer("Уже скачиваю…")
+        return
+    item["busy"] = True
+    await call.answer("⏳ Скачиваю…")
+    tmp = _tempfile.mkdtemp(prefix="mus_")
+    try:
+        await call.message.edit_text(f"⏳ Скачиваю: {title[:70]}…", parse_mode=None)
+        async with _music_sem:
+            path, performer, name = await asyncio.to_thread(_mus_download, url, tmp)
+        if not os.path.exists(path):
+            raise RuntimeError("файл не найден")
+        if os.path.getsize(path) > 49 * 1024 * 1024:
+            raise RuntimeError("файл слишком большой")
+        await call.message.answer_audio(FSInputFile(path), title=name[:64], performer=performer[:64])
+        music_pending.pop(token, None)
+        try:
+            await call.message.delete()
+        except Exception:
+            pass
+    except Exception as e:
+        logging.error("music download: %s", e)
+        try:
+            await call.message.edit_text(_mus_text(item["query"], item["items"]) +
+                                         f"\n\n⚠️ Не удалось скачать: {str(e)[:120]}",
+                                         reply_markup=_mus_kb(token, len(item["items"])), parse_mode=None)
+        except Exception:
+            pass
+    finally:
+        item["busy"] = False
+        _shutil.rmtree(tmp, ignore_errors=True)
+
+
 @router.message(Command("cat"))
 async def cat(message: Message):
     await save_chat_id(message.chat.id)

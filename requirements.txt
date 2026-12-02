@@ -7,3 +7,5 @@ aiohttp>=3.9.0
 deep-translator>=1.11.4
 gTTS==2.3.2
 psutil>=5.9.0
+yt-dlp
+imageio-ffmpeg>=0.5
